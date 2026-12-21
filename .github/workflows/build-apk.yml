@@ -16,8 +16,20 @@ jobs:
     runs-on: ubuntu-22.04
 
     steps:
-      - name: Checkout project
+      - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Find Godot project
+        id: project
+        run: |
+          PROJECT=$(find . -name project.godot -not -path './.git/*' -print -quit)
+          if [ -z "$PROJECT" ]; then
+            echo "ERROR: project.godot not found"
+            exit 1
+          fi
+          DIR=$(dirname "$PROJECT")
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+          echo "Found project: $DIR"
 
       - name: Setup Java
         uses: actions/setup-java@v4
@@ -28,35 +40,55 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Install SDK
+      - name: Install Android SDK components
         run: |
-          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;23.2.8568313"
 
-      - name: Download Godot
+      - name: Download Godot 4.3
         run: |
-          wget https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip
-          unzip Godot_v4.3-stable_linux.x86_64.zip
+          wget -q https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_linux.x86_64.zip
+          unzip -q Godot_v4.3-stable_linux.x86_64.zip
           chmod +x Godot_v4.3-stable_linux.x86_64
           mv Godot_v4.3-stable_linux.x86_64 godot
 
       - name: Install Export Templates
         run: |
-          wget https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz
+          wget -q https://github.com/godotengine/godot/releases/download/4.3-stable/Godot_v4.3-stable_export_templates.tpz
           mkdir -p ~/.local/share/godot/export_templates/4.3.stable
-          unzip Godot_v4.3-stable_export_templates.tpz -d /tmp/templates
-          cp /tmp/templates/templates/* ~/.local/share/godot/export_templates/4.3.stable/
+          unzip -q Godot_v4.3-stable_export_templates.tpz -d /tmp/godot-templates
+          cp /tmp/godot-templates/templates/* ~/.local/share/godot/export_templates/4.3.stable/
+
+      - name: Check Android preset
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          if [ ! -f export_presets.cfg ]; then
+            echo "ERROR: export_presets.cfg missing"
+            exit 1
+          fi
+          grep -n 'platform="Android"' export_presets.cfg || {
+            echo "ERROR: Android export preset missing"
+            exit 1
+          }
 
       - name: Import Project
         run: |
-          ./godot --headless --editor --path . --import
+          ./godot --headless --editor --path "${{ steps.project.outputs.dir }}" --import
 
       - name: Build APK
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
+          PRESET=$(grep -m1 '^name=' export_presets.cfg | cut -d '"' -f2)
+          if [ -z "$PRESET" ]; then
+            echo "ERROR: Export preset name missing"
+            exit 1
+          fi
           mkdir -p build
-          ./godot --headless --path . --export-debug "Android arm64" build/LastStop.apk
+          ../godot --headless --path . --export-debug "$PRESET" build/LastStop.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: LastStop-apk
-          path: build/LastStop.apk
+          name: LastStop-APK
+          path: ${{ steps.project.outputs.dir }}/build/LastStop.apk
+          if-no-files-found: error
+          retention-days: 7
